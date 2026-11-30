@@ -271,25 +271,33 @@ fun SweepScreen(vm: ObdyVm) {
     DisposableEffect(Unit) { onDispose { p.stopSweep(); p.stopWatch() } }
     val mods = p.allModules()
     var adding by remember { mutableStateOf<DidHit?>(null) }
+    var restartAsk by remember { mutableStateOf(false) }
     var wName by remember { mutableStateOf("") }
     var wUnit by remember { mutableStateOf("") }
     var wStart by remember { mutableStateOf("0") }
     var wLen by remember { mutableStateOf("1") }
     var wScale by remember { mutableStateOf("1") }
     var wOff by remember { mutableStateOf("0") }
+    if (restartAsk) AlertDialog(
+        onDismissRequest = { restartAsk = false },
+        title = { Text("Scan everything again?") },
+        text = { Text("The scan already read ${p.sweepDoneKeys.size} module(s). Starting over reads all of them again from the first one. Normally this is only needed after a repair or a new adapter.") },
+        confirmButton = { TextButton(onClick = { p.restartSweep(); restartAsk = false }) { Text("Start over") } },
+        dismissButton = { TextButton(onClick = { restartAsk = false }) { Text("Keep my progress") } },
+    )
     ScreenFrame("Data sweep", { vm.overlay = null }, subtitle = "Find what each module can tell (read only)") {
         Panel {
             Title("Scan everything")
-            Hint("Asks every module for all the data it can give (read only) and writes each answer into the log. Park the car with the engine running and keep the screen on. It can take up to an hour; you can stop at any time.")
+            Hint("Asks every module for all the data it can give (read only) and writes each answer into the log. Park the car with the engine running and keep the screen on. It can take up to an hour. Stop whenever you like and tap the button again to go on from the same place; a module that was scanned is never scanned twice.")
             if (mods.isEmpty()) Hint("Run a Deep scan first so Obdy knows the modules.")
             NeedCar(vm)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GradientButton(if (p.sweepBusy) "Scanning..." else "Scan everything", Brand.MainBrush, Modifier.weight(1f), enabled = !p.sweepBusy && mods.isNotEmpty() && vm.conn == Conn.On) { p.startFullSweep() }
+                GradientButton(if (p.sweepBusy) "Scanning..." else p.sweepLabel(), Brand.MainBrush, Modifier.weight(1f), enabled = !p.sweepBusy && !p.sweepAllDone && mods.isNotEmpty() && vm.conn == Conn.On) { p.startFullSweep() }
                 SoftButton("Stop", Modifier.weight(1f), enabled = p.sweepBusy) { p.stopSweep() }
             }
             Hint(if (p.recordList.isEmpty()) "Recording while driving: off." else "While you drive, Obdy also records ${p.recordList.size} values the car answered (4 every second or two) into the log.")
             if (p.recordList.isNotEmpty()) SoftButton("Stop recording these", Modifier.fillMaxWidth()) { p.clearRecordList() }
-            if (!p.sweepBusy && p.sweepResumeText.isNotBlank()) GradientButton("Continue: ${p.sweepResumeText}", Brand.AltBrush, Modifier.fillMaxWidth(), enabled = vm.conn == Conn.On) { p.startFullSweep(resume = true) }
+            if (!p.sweepBusy && (p.sweepDoneKeys.isNotEmpty() || p.sweepPos != null)) SoftButton("Start over (reads everything again)", Modifier.fillMaxWidth()) { restartAsk = true }
             if (p.sweepBusy) { ProgressBar(p.sweepFrac); Hint(p.sweepStep + "  ·  ${p.sweepHits.size} found") }
             if (!p.sweepBusy && p.sweepNote.isNotBlank()) Hint(p.sweepNote)
         }

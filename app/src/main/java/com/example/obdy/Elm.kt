@@ -342,7 +342,23 @@ class ElmClient(private val transport: Transport) {
                     // Ask which GM diagnostic address it has (1A B0, read only) to give it a real name.
                     val id = query("1AB0", 900).frames.firstOrNull { it.header == p.resp && it.u(0) == 0x5A && it.u(1) == 0xB0 }
                     val addr = if (id != null && id.data.size >= 3) id.u(2) else null
-                    found.add(FoundModule(p, f.hex(), if (p.verified) p.name else Gm.nameForDiagAddress(addr, p.name)))
+                    var name = if (p.verified) p.name else Gm.nameForDiagAddress(addr, p.name)
+                    if (!p.verified && name.contains(" · addr ")) {
+                        // The address table does not know this module: ask it for its own name and part numbers (1A, read only)
+                        // and write every answer into the log, so nothing stays "Module 249" without us knowing why.
+                        val addrText = addr?.let { "%02X".format(it) } ?: "?"
+                        var sys: String? = null
+                        for ((did, label) in listOf("97" to "system name", "C1" to "part number", "CB" to "end model part number", "CC" to "base model part number")) {
+                            val r = query("1A$did", 1500)
+                            val fr = r.frames.firstOrNull { it.header == p.resp && it.u(0) == 0x5A && it.u(1) == did.toInt(16) }
+                            val bytes = if (fr != null && fr.data.size > 2) IntArray(fr.data.size - 2) { i -> fr.u(i + 2) }.filter { it != 0 } else emptyList()
+                            val shown = if (bytes.isEmpty()) "-" else Gm.decodeIdent(did, bytes.toIntArray())
+                            AppLog.i("[MODULE-ID] ${p.req}/${p.resp} addr $addrText $label: $shown | raw 1A$did -> " + r.frames.joinToString(" | ") { it.hex() }.ifBlank { "no answer" }, keep = true)
+                            if (did == "97" && bytes.size >= 3 && bytes.all { it in 0x20..0x7E } && bytes.count { it.toChar().isLetter() } >= 2) sys = bytes.joinToString("") { it.toChar().toString() }.trim()
+                        }
+                        if (sys != null) name = "$sys · addr $addrText"
+                    }
+                    found.add(FoundModule(p, f.hex(), name))
                 }
             }
         } finally {

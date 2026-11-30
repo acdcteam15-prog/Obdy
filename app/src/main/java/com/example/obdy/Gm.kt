@@ -44,6 +44,7 @@ object Gm {
         0x18 -> "Transmission control (TCM)"
         0x13 -> "Fuel pump control (FPCM)"
         0x28 -> "Brakes / ABS (EBCM)"
+        0x31 -> "Power steering (EPS)"      // proven on this car: it holds the steering codes (C056D, C0450...) and its code flips when the dash shows "Service Power Steering"
         0x40 -> "Body control (BCM)"
         0x58 -> "Airbag (SDM)"
         0x60 -> "Instrument cluster (IPC)"

@@ -254,65 +254,95 @@ class ProTools(private val vm: ObdyVm) {
     private val hitModules = HashMap<DidHit, FoundModule>()
     fun hitModule(h: DidHit): FoundModule? = hitModules[h]
 
-    /** Where a stopped scan can go on: module number, range number, next identifier. */
-    var sweepResume by mutableStateOf<Triple<Int, Int, Int>?>(null)
-    val sweepResumeText: String get() = sweepResume?.let { r ->
-        val m = allModules().getOrNull(r.first); val rg = DidSweep.presets.getOrNull(r.second)
-        if (m == null || rg == null) "" else "${m.name} · %04X".format(r.third)
-    } ?: ""
+    /** Progress is kept on the phone: a module that was scanned is never scanned again, even after the app was closed. */
+    var sweepDoneKeys by mutableStateOf(vm.store.sweepDone.split(';').filter { it.isNotBlank() }.toSet())
+    /** Module key, range number, next identifier of the module that was stopped in the middle. */
+    var sweepPos by mutableStateOf(vm.store.sweepPos.split(',').takeIf { it.size == 3 }?.let { q -> q[1].toIntOrNull()?.let { ri -> q[2].toIntOrNull()?.let { d -> Triple(q[0], ri, d) } } })
+    private fun saveSweepProgress() { vm.store.sweepDone = sweepDoneKeys.joinToString(";"); vm.store.sweepPos = sweepPos?.let { "${it.first},${it.second},${it.third}" } ?: "" }
 
-    /** Read only (service 22). Needs the car stopped. Every identifier that answers is written to the log as [SWEEP-HIT]. [resume] goes on where it was stopped. */
-    fun startFullSweep(resume: Boolean = false) {
+    val sweepAllDone: Boolean get() = allModules().let { l -> l.isNotEmpty() && l.all { keyOf(it) in sweepDoneKeys } }
+    /** Text of the one scan button: first scan, continue where it stopped, or finished. */
+    fun sweepLabel(): String {
+        val mods = allModules()
+        val pending = mods.filter { keyOf(it) !in sweepDoneKeys }
+        val pos = sweepPos
+        return when {
+            mods.isNotEmpty() && pending.isEmpty() -> "Scan finished"
+            pos != null -> mods.firstOrNull { keyOf(it) == pos.first }?.let { "Continue: " + it.name + " · " + "%04X".format(pos.third) } ?: "Continue scanning"
+            sweepDoneKeys.isNotEmpty() && pending.isNotEmpty() -> "Continue: " + pending.first().name
+            else -> "Scan everything"
+        }
+    }
+    /** Only when the person asks for it (after a confirmation): forget the progress so everything is read again. */
+    fun restartSweep() {
+        sweepDoneKeys = emptySet(); sweepPos = null; saveSweepProgress(); sweepHits.clear(); hitModules.clear(); sweepNote = ""
+        AppLog.i("[SWEEP ALL] progress cleared by you: the next scan starts from the first module", keep = true)
+    }
+
+    /** Read only (service 22). Needs the car stopped. Every identifier that answers is written to the log as [SWEEP-HIT].
+     *  One button: it always goes on where the last scan stopped and never reads a finished module again. */
+    fun startFullSweep() {
         if (sweepBusy || !connected()) return
         if ((vm.liveValues[0x0D] ?: 0.0) > 1.0) { sweepNote = "The car must be stopped (park, handbrake)."; return }
         val mods = allModules()
         if (mods.isEmpty()) { sweepNote = "Run a Deep scan first so Obdy knows the modules."; return }
+        val pending = mods.filter { keyOf(it) !in sweepDoneKeys }
+        if (pending.isEmpty()) { sweepNote = "Everything was scanned already. All answers are in the log."; return }
         val ranges = DidSweep.presets
         val perModule = ranges.sumOf { it.to - it.from + 1 }
         val total = (mods.size * perModule).toFloat()
-        val from0 = if (resume) sweepResume else null
-        val startM = from0?.first?.takeIf { it < mods.size } ?: 0
-        val startR = if (from0 != null && startM == from0.first) from0.second.coerceIn(0, ranges.size - 1) else 0
-        val startD = if (from0 != null && startM == from0.first) from0.third else ranges[0].from
-        var done = startM * perModule + ranges.take(startR).sumOf { it.to - it.from + 1 } + (if (from0 != null) (startD - ranges[startR].from).coerceAtLeast(0) else 0)
-        sweepBusy = true; sweepCancel = false; sweepNote = ""; sweepResume = null; sweepFrac = (done / total).coerceIn(0f, 1f); vm.livePaused = true
-        if (from0 == null) { sweepHits.clear(); hitModules.clear() }
+        var done = (mods.size - pending.size) * perModule
+        val pos = sweepPos
+        val resuming = sweepDoneKeys.isNotEmpty() || pos != null
+        sweepBusy = true; sweepCancel = false; sweepNote = ""; sweepFrac = (done / total).coerceIn(0f, 1f); vm.livePaused = true
         scope.launch {
-            AppLog.i("[SWEEP ALL] ${if (from0 != null) "continue" else "start"}: ${mods.size} module(s), ${ranges.size} ranges each", keep = true)
+            AppLog.i("[SWEEP ALL] ${if (resuming) "continue" else "start"}: ${pending.size} of ${mods.size} module(s) still to scan, ${mods.size - pending.size} already finished and skipped, ${ranges.size} ranges each", keep = true)
             try {
-                for (mi in startM until mods.size) {
-                    val m = mods[mi]
-                    var found = 0; var why = ""
+                var lastSave = 0L
+                for (m in pending) {
+                    val key = keyOf(m)
+                    val mi = mods.indexOf(m)
+                    val here = pos?.takeIf { it.first == key }
+                    val startR = here?.second?.coerceIn(0, ranges.size - 1) ?: 0
+                    val startD = here?.third
+                    val base0 = done
+                    var found = 0; var why = ""; var finished = true
                     for ((ri, r) in ranges.withIndex()) {
-                        if (mi == startM && ri < startR) continue
-                        if (sweepCancel) break
-                        val first = if (mi == startM && ri == startR && from0 != null) startD else r.from
+                        if (ri < startR) continue
+                        val first = if (ri == startR && startD != null) startD else r.from
                         if (first > r.to) continue
+                        if (sweepCancel) { sweepPos = Triple(key, ri, first); saveSweepProgress(); finished = false; break }
                         sweepStep = "${m.name} (${mi + 1}/${mods.size}) · ${r.label}"
-                        val base = done - (first - r.from)
+                        val rangeBase = base0 + ranges.take(ri).sumOf { it.to - it.from + 1 }
                         val end = vm.withCar {
                             sweepDids(m, first, r.to, { sweepCancel },
                                 { h -> found++; sweepHits.add(h); hitModules[h] = m; AppLog.i("[SWEEP-HIT] ${m.name} ${m.probe.req}/${m.probe.resp} 22 ${h.code} ${h.state.label} ${h.hex()}", keep = true) },
-                                { d -> sweepAt = d; sweepFrac = ((base + (d - r.from)) / total).coerceIn(0f, 1f) })
+                                { d ->
+                                    sweepAt = d; sweepFrac = ((rangeBase + (d - r.from)) / total).coerceIn(0f, 1f)
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastSave > 5000) { lastSave = now; sweepPos = Triple(key, ri, d); saveSweepProgress() }
+                                })
                         }
-                        if (end == null) { sweepResume = Triple(mi, ri, first); why = "no answer from the adapter"; sweepCancel = true; break }
-                        if (sweepCancel) { sweepResume = Triple(mi, ri, end.next.coerceAtMost(r.to + 1).let { if (it > r.to) r.to else it }); break }
-                        done = base + (r.to - r.from + 1)
-                        sweepFrac = (done / total).coerceIn(0f, 1f)
-                        if (end.note != null && end.next <= r.to) {
-                            why = end.note
-                            done += ranges.drop(ri + 1).sumOf { it.to - it.from + 1 }      // the rest of this module is skipped
-                            break
-                        }
+                        if (end == null) { sweepPos = Triple(key, ri, first); saveSweepProgress(); why = "no answer from the adapter"; finished = false; sweepCancel = true; break }
+                        if (sweepCancel) { sweepPos = Triple(key, ri, end.next.coerceAtMost(r.to + 1).let { if (it > r.to) r.to else it }); saveSweepProgress(); finished = false; break }
+                        if (end.note != null && end.next <= r.to) { why = end.note; break }      // the module gave up: the rest of it is skipped
                     }
-                    AppLog.i("[SWEEP ALL] ${m.name} ${m.probe.req}/${m.probe.resp}: $found identifier(s) answered" + (if (why.isNotBlank()) " ($why)" else ""), keep = true)
+                    if (finished) {
+                        done = base0 + perModule
+                        sweepFrac = (done / total).coerceIn(0f, 1f)
+                        sweepDoneKeys = sweepDoneKeys + key
+                        if (sweepPos?.first == key) sweepPos = null
+                        saveSweepProgress()
+                    }
+                    AppLog.i("[SWEEP ALL] ${m.name} ${m.probe.req}/${m.probe.resp}: $found identifier(s) answered" + (if (why.isNotBlank()) " ($why)" else "") + (if (finished) ", module finished" else ", module NOT finished, it will go on from here"), keep = true)
                     if (sweepCancel) break
                 }
                 val found = hitModules.entries.filter { it.key.state == DidState.Answers && it.key.payload.isNotEmpty() }
-                    .map { Triple(it.value.probe.req, it.value.probe.resp, it.key.code) }.distinct().take(450)
-                if (found.isNotEmpty()) { recordList = found; saveRecordList() }
-                sweepNote = if (sweepCancel) "Stopped. ${sweepHits.size} found so far, all in the log. You can continue." else "Finished: ${sweepHits.size} identifier(s) found, all in the log. Share the full log."
-                AppLog.i("[SWEEP ALL] ${if (sweepCancel) "stopped" else "finished"}: ${sweepHits.size} identifier(s) in total", keep = true)
+                    .map { Triple(it.value.probe.req, it.value.probe.resp, it.key.code) }.distinct()
+                if (found.isNotEmpty()) { recordList = (recordList + found).distinct().take(450); saveRecordList() }
+                sweepNote = if (sweepCancel) "Stopped. ${sweepHits.size} found in this run, all in the log. Tap the button to go on from here."
+                    else "Finished: every module is scanned (${sweepHits.size} found in this run), all in the log. Share the full log."
+                AppLog.i("[SWEEP ALL] ${if (sweepCancel) "stopped" else "finished"}: ${sweepHits.size} identifier(s) in this run", keep = true)
             } finally { sweepBusy = false; sweepStep = ""; vm.livePaused = false }
         }
     }
