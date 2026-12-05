@@ -243,10 +243,18 @@ class ProTools(private val vm: ObdyVm) {
     // ---- one button: every module, every range, every answer into the log
     /** Identifiers read in small slices between live samples while driving (req, resp, did). */
     var recordList by mutableStateOf(run {
-        val saved = vm.store.recordIds
-        val src = if (saved.isBlank()) EcmDids.LIST.split(',').filter { it.length == 4 }.joinToString(";") { "${EcmDids.REQ},${EcmDids.RESP},$it" } else saved
+        // Recording while driving is OFF unless the person switched it on. The first start of this version also switches off what the
+        // old versions turned on by themselves at the end of every scan.
+        if (!vm.store.sweepSeeded) vm.store.recordIds = "-"
+        val src = vm.store.recordIds
         src.split(';').mapNotNull { e -> e.split(',').takeIf { it.size == 3 }?.let { Triple(it[0], it[1], it[2]) } }
     })
+    /** Only when the person asks: record the values that answered in this scan while driving. A scan never switches recording on by itself. */
+    fun enableRecording() {
+        val found = hitModules.entries.filter { it.key.state == DidState.Answers && it.key.payload.isNotEmpty() }
+            .map { Triple(it.value.probe.req, it.value.probe.resp, it.key.code) }.distinct()
+        recordList = (recordList + found).distinct().take(450); saveRecordList()
+    }
     fun clearRecordList() { recordList = emptyList(); vm.store.recordIds = "-"; }
     private fun saveRecordList() { vm.store.recordIds = recordList.joinToString(";") { "${it.first},${it.second},${it.third}" } }
     var sweepStep by mutableStateOf("")
@@ -255,9 +263,18 @@ class ProTools(private val vm: ObdyVm) {
     fun hitModule(h: DidHit): FoundModule? = hitModules[h]
 
     /** Progress is kept on the phone: a module that was scanned is never scanned again, even after the app was closed. */
-    var sweepDoneKeys by mutableStateOf(vm.store.sweepDone.split(';').filter { it.isNotBlank() }.toSet())
+    var sweepDoneKeys by mutableStateOf(run {
+        // Keys are the module's reply id (7E8, 7EA, 641...). Old saves looked like "HS/7E8": keep only the last part.
+        val saved = vm.store.sweepDone.split(';').filter { it.isNotBlank() }.map { it.substringAfterLast('/') }.toMutableSet()
+        if (!vm.store.sweepSeeded) {
+            // Found in the 11-29 log: these five modules were already scanned completely (ECM 371, TCM 50, FPCM 18, BCM 0, steering 0).
+            saved.addAll(listOf("7E8", "7EA", "7EB", "641", "642"))
+            vm.store.sweepSeeded = true; vm.store.sweepDone = saved.joinToString(";")
+        }
+        saved.toSet()
+    })
     /** Module key, range number, next identifier of the module that was stopped in the middle. */
-    var sweepPos by mutableStateOf(vm.store.sweepPos.split(',').takeIf { it.size == 3 }?.let { q -> q[1].toIntOrNull()?.let { ri -> q[2].toIntOrNull()?.let { d -> Triple(q[0], ri, d) } } })
+    var sweepPos by mutableStateOf(vm.store.sweepPos.split(',').takeIf { it.size == 3 }?.let { q -> q[1].toIntOrNull()?.let { ri -> q[2].toIntOrNull()?.let { d -> Triple(q[0].substringAfterLast('/'), ri, d) } } })
     private fun saveSweepProgress() { vm.store.sweepDone = sweepDoneKeys.joinToString(";"); vm.store.sweepPos = sweepPos?.let { "${it.first},${it.second},${it.third}" } ?: "" }
 
     val sweepAllDone: Boolean get() = allModules().let { l -> l.isNotEmpty() && l.all { keyOf(it) in sweepDoneKeys } }
@@ -337,9 +354,6 @@ class ProTools(private val vm: ObdyVm) {
                     AppLog.i("[SWEEP ALL] ${m.name} ${m.probe.req}/${m.probe.resp}: $found identifier(s) answered" + (if (why.isNotBlank()) " ($why)" else "") + (if (finished) ", module finished" else ", module NOT finished, it will go on from here"), keep = true)
                     if (sweepCancel) break
                 }
-                val found = hitModules.entries.filter { it.key.state == DidState.Answers && it.key.payload.isNotEmpty() }
-                    .map { Triple(it.value.probe.req, it.value.probe.resp, it.key.code) }.distinct()
-                if (found.isNotEmpty()) { recordList = (recordList + found).distinct().take(450); saveRecordList() }
                 sweepNote = if (sweepCancel) "Stopped. ${sweepHits.size} found in this run, all in the log. Tap the button to go on from here."
                     else "Finished: every module is scanned (${sweepHits.size} found in this run), all in the log. Share the full log."
                 AppLog.i("[SWEEP ALL] ${if (sweepCancel) "stopped" else "finished"}: ${sweepHits.size} identifier(s) in this run", keep = true)
@@ -425,7 +439,7 @@ class ProTools(private val vm: ObdyVm) {
     var inv by mutableStateOf<Map<String, ModuleInfo>>(emptyMap())
 
     fun allModules(): List<FoundModule> = vm.foundModulesList() + swModules
-    fun keyOf(m: FoundModule) = "${m.probe.bus.name}/${m.probe.resp}"
+    fun keyOf(m: FoundModule) = m.probe.resp
 
     fun readInventory() {
         if (invBusy || !connected()) return

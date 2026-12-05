@@ -119,12 +119,20 @@ class ObdyVm(app: Application) : AndroidViewModel(app) {
             }
             else -> {   // the counter restarted (codes cleared somewhere else, or battery disconnected): km driven before that are unknown
                 store.saveOdo(Store.OdoAnchor(car.odometerKm, d, System.currentTimeMillis()))
-                AppLog.i("[APP] distance counter restarted (was ${a.d31}, now $d): mileage may be short, type the dash value", true)
+                AppLog.i("[APP] distance counter restarted (was ${a.d31}, now $d, app mileage ${car.odometerKm} km): the km driven since the last read are unknown, type the dash value", true)
                 say("The car's distance counter restarted, so the mileage may be short. Check the dash and type it in Car settings.")
             }
         }
         odoSource = OdoSource.Tracked
+        val now = System.currentTimeMillis()
+        if (car.odometerKm != lastOdoLogKm || now - lastOdoLogMs > 600_000) {   // everything about the mileage goes into the log
+            lastOdoLogKm = car.odometerKm; lastOdoLogMs = now
+            val an = store.loadOdo()
+            AppLog.i("[MILEAGE] app ${car.odometerKm} km = anchor ${an?.km} km at counter ${an?.d31} + counter now $d (the car's own counter since the last restart/clear)", true)
+        }
     }
+    private var lastOdoLogMs = 0L
+    private var lastOdoLogKm = -1
     fun syncOdometerNow() { viewModelScope.launch { syncOdometer(); say("Mileage: ${car.odometerKm} km (${odoSource.label})") } }
     var symptoms by mutableStateOf(store.symptoms)
     fun saveSymptoms(s: String) { symptoms = s; store.symptoms = s }

@@ -46,6 +46,7 @@ class Store(private val ctx: Context) {
     var recordIds: String get() = prefs.getString("recIds", "") ?: ""; set(v) { prefs.edit().putString("recIds", v).apply() }
     /** Data sweep progress: "key;key" finished modules, and "key,range,did" of the one stopped in the middle. */
     var sweepDone: String get() = prefs.getString("swDone", "") ?: ""; set(v) { prefs.edit().putString("swDone", v).apply() }
+    var sweepSeeded: Boolean get() = prefs.getBoolean("swSeed", false); set(v) { prefs.edit().putBoolean("swSeed", v).apply() }
     var sweepPos: String get() = prefs.getString("swPos", "") ?: ""; set(v) { prefs.edit().putString("swPos", v).apply() }
     var autoConnect: Boolean get() = prefs.getBoolean("autoConnect", true); set(v) { prefs.edit().putBoolean("autoConnect", v).apply() }
     var keepScreenOn: Boolean get() = prefs.getBoolean("keepOn", true); set(v) { prefs.edit().putBoolean("keepOn", v).apply() }

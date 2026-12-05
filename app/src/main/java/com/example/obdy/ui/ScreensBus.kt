@@ -297,6 +297,7 @@ fun SweepScreen(vm: ObdyVm) {
             }
             Hint(if (p.recordList.isEmpty()) "Recording while driving: off." else "While you drive, Obdy also records ${p.recordList.size} values the car answered (4 every second or two) into the log.")
             if (p.recordList.isNotEmpty()) SoftButton("Stop recording these", Modifier.fillMaxWidth()) { p.clearRecordList() }
+            else if (!p.sweepBusy && p.sweepHits.isNotEmpty()) SoftButton("Record the answered values while driving", Modifier.fillMaxWidth()) { p.enableRecording() }
             if (!p.sweepBusy && (p.sweepDoneKeys.isNotEmpty() || p.sweepPos != null)) SoftButton("Start over (reads everything again)", Modifier.fillMaxWidth()) { restartAsk = true }
             if (p.sweepBusy) { ProgressBar(p.sweepFrac); Hint(p.sweepStep + "  ·  ${p.sweepHits.size} found") }
             if (!p.sweepBusy && p.sweepNote.isNotBlank()) Hint(p.sweepNote)
