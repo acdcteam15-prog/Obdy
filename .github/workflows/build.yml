@@ -45,7 +45,7 @@ jobs:
         with:
           name: obdy-debug-apk
           path: app/build/outputs/apk/debug/*.apk
-          retention-days: 14
+          retention-days: 1
 
       - name: Name the APK for the in-app updater
         id: pack
@@ -76,4 +76,4 @@ jobs:
         with:
           name: build-reports
           path: app/build/reports/
-          retention-days: 7
+          retention-days: 1
